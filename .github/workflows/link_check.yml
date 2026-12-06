@@ -1,0 +1,81 @@
+name: Link check
+on:
+  schedule:
+    - cron: '17 3 * * 1' # Every Monday
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: link-check
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ISSUE_TITLE: Link check report
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Find archived, missing or moved repositories
+        id: archived
+        run: python3 .github/workflows/check_archived.py readme.md > archived.md
+
+      - name: Find broken links
+        id: lychee
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --no-progress
+            --max-concurrency 8
+            --max-retries 3
+            --accept 200,206,429
+            --exclude-mail
+            readme.md
+          output: lychee.md
+          fail: false
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build report
+        id: report
+        run: |
+          {
+            echo "_Automated weekly check of \`readme.md\` ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}))._"
+            echo
+            echo "## Repository status"
+            echo
+            cat archived.md
+            echo
+            echo "## Broken links"
+            echo
+            cat lychee.md 2>/dev/null || echo "No broken links found."
+          } > report.md
+          if [ "${{ steps.archived.outputs.problems }}" != "0" ] || [ "${{ steps.lychee.outputs.exit_code }}" != "0" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the report issue
+        if: steps.report.outputs.found == 'true'
+        run: |
+          number=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title \
+            --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n1)
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file report.md
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file report.md
+          fi
+
+      - name: Close the report issue when everything is fine
+        if: steps.report.outputs.found == 'false'
+        run: |
+          number=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title \
+            --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n1)
+          if [ -n "$number" ]; then
+            gh issue close "$number" --comment "All links pass now."
+          fi

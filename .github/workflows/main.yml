@@ -3,12 +3,19 @@ on:
     branches: [main]
     paths:
       - 'readme.md'
+permissions:
+  contents: read
+concurrency:
+  group: lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          # The PR merge commit plus its first parent (the base branch) is all the diff needs.
+          fetch-depth: 2
       - name: awesome-lint
         run: ./.github/workflows/repo_linter.sh
